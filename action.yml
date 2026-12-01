@@ -91,6 +91,7 @@ inputs:
     required: false
     description: "Skip all Atmos functions such as terraform.output"
     default: "false"
+
 outputs:
   affected:
     description: The affected stacks
@@ -101,6 +102,7 @@ outputs:
   matrix:
     description: The affected stacks as matrix structure suitable for extending matrix size workaround (see README)
     value: ${{ steps.matrix.outputs.matrix }}
+
 runs:
   using: "composite"
   steps:
@@ -125,44 +127,58 @@ runs:
       uses: chainguard-actions/actions-setup-node@4146bcb90c0bb84fc82acd734b2f9f1d95d9545b # v6
       with:
         node-version: 24
+
     - uses: chainguard-actions/actions-checkout@40e53bf063d4f87f0a6e0a83231c09bcfb22bc19 # v6
       if: ${{ inputs.skip-checkout != 'true' }}
       with:
         ref: ${{ inputs.head-ref }}
+
     - uses: chainguard-actions/cloudposse-github-actions-install-gh-releases@1f5d3a167b9edb83d37ab733bc258a1fd7dcc495 # v1
       if: ${{ inputs.install-jq == 'true' }}
       with:
         cache: true
         config: |-
           jqlang/jq: jq-${{ inputs.jq-version }}
+
     - if: ${{ inputs.install-atmos == 'true' }}
       uses: chainguard-actions/cloudposse-github-action-setup-atmos@c01f8b8f3338612a17a6de074209197e7327c754 # v3
       with:
         atmos-version: ${{ inputs.atmos-version }}
         install-wrapper: false
+
     - name: Set vars
       shell: bash
       env:
         ATMOS_CONFIG_PATH: ${{ inputs.atmos-config-path }}
       run: |-
-        safe=$(printf '%s' "$ATMOS_CONFIG_PATH" | tr -d '\n\r')
-        echo "ATMOS_CLI_CONFIG_PATH=$(realpath "$safe")" >> "$GITHUB_ENV"
+        raw="$(realpath "$ATMOS_CONFIG_PATH")" || true
+        safe=$(printf '%s' "$raw" | tr -d '\n\r')
+        echo "ATMOS_CLI_CONFIG_PATH=$safe" >> "$GITHUB_ENV"
+
     - name: config
       shell: bash
       id: config
       run: |-
-        echo "opentofu-version=$(atmos describe config -f json | jq -r '.integrations.github.gitops["opentofu-version"]')" >> $GITHUB_OUTPUT
-        echo "terraform-version=$(atmos describe config -f json | jq -r '.integrations.github.gitops["terraform-version"]')" >> $GITHUB_OUTPUT
-        echo "group-by=$(atmos describe config -f json | jq -r '.integrations.github.gitops.matrix["group-by"]')" >> $GITHUB_OUTPUT
-        echo "sort-by=$(atmos describe config -f json | jq -r '.integrations.github.gitops.matrix["sort-by"]')" >> $GITHUB_OUTPUT
-        echo "aws-region=$(atmos describe config -f json | jq -r '.integrations.github.gitops["artifact-storage"].region')" >> $GITHUB_OUTPUT
-        echo "terraform-plan-role=$(atmos describe config -f json | jq -r '.integrations.github.gitops.role.plan')" >> $GITHUB_OUTPUT
+        write_output() {
+          local name="$1" filter="$2" raw safe
+          raw="$(atmos describe config -f json | jq -r "$filter")" || true
+          safe=$(printf '%s' "$raw" | tr -d '\n\r')
+          echo "${name}=${safe}" >> "$GITHUB_OUTPUT"
+        }
+        write_output opentofu-version '.integrations.github.gitops["opentofu-version"]'
+        write_output terraform-version '.integrations.github.gitops["terraform-version"]'
+        write_output group-by '.integrations.github.gitops.matrix["group-by"]'
+        write_output sort-by '.integrations.github.gitops.matrix["sort-by"]'
+        write_output aws-region '.integrations.github.gitops["artifact-storage"].region'
+        write_output terraform-plan-role '.integrations.github.gitops.role.plan'
+
     - name: Install Terraform
       if: ${{ steps.config.outputs.terraform-version != '' && steps.config.outputs.terraform-version != 'null' }}
       uses: chainguard-actions/hashicorp-setup-terraform@33b7c5b436b982d28e819b644c84aa9f63c324f4 # v4
       with:
         terraform_version: ${{ steps.config.outputs.terraform-version }}
         terraform_wrapper: false
+
     - name: Install OpenTofu
       uses: chainguard-actions/cloudposse-github-actions-install-gh-releases@1f5d3a167b9edb83d37ab733bc258a1fd7dcc495 # v1
       if: ${{ steps.config.outputs.opentofu-version != '' && steps.config.outputs.opentofu-version != 'null' }}
@@ -170,6 +186,7 @@ runs:
         cache: true
         config: |-
           opentofu/opentofu: ${{ startsWith(steps.config.outputs.opentofu-version, 'v') && steps.config.outputs.opentofu-version || format('v{0}', steps.config.outputs.opentofu-version) }}
+
     # atmos describe affected requires the main branch of the git repo to be present on disk so it can compare the
     # current branch to it to determine the affected stacks. This is different from a file-based git diff in that we
     # look at the contents of the stack files to determine if any have changed.
@@ -179,6 +196,7 @@ runs:
         ref: ${{ inputs.default-branch }}
         path: base-ref
         fetch-depth: 0
+
     - name: checkout base ref
       id: base-ref
       shell: bash
@@ -195,14 +213,19 @@ runs:
         fi
         git checkout "${args[@]}"
       working-directory: base-ref
+
     - name: Configure Plan AWS Credentials
-      if: ${{ steps.config.outputs.aws-region != '' && steps.config.outputs.aws-region != 'null' && steps.config.outputs.terraform-plan-role != '' && steps.config.outputs.terraform-plan-role != 'null' }}
+      if: ${{ steps.config.outputs.aws-region != '' &&
+        steps.config.outputs.aws-region != 'null' &&
+        steps.config.outputs.terraform-plan-role != '' &&
+        steps.config.outputs.terraform-plan-role != 'null' }}
       uses: chainguard-actions/aws-actions-configure-aws-credentials@40d7afa2fc5b5040af4475d2b185cfd2e3e8ab9d # v6
       with:
         aws-region: ${{ steps.config.outputs.aws-region }}
         role-to-assume: ${{ steps.config.outputs.terraform-plan-role }}
         role-session-name: "atmos-terraform-plan-gitops"
         mask-aws-account-id: false
+
     - name: Build atmos affected command args
       id: affected-args
       env:
@@ -245,6 +268,7 @@ runs:
         fi
 
         printf '%s\n' "${args[@]}" > "${RUNNER_TEMP}/atmos-affected-args"
+
     - name: atmos affected stacks for atmos pro
       id: affected-pro
       if: ${{ inputs.atmos-pro-upload == 'true' }}
@@ -255,6 +279,7 @@ runs:
       run: |
         mapfile -t args < "${RUNNER_TEMP}/atmos-affected-args"
         atmos describe affected --upload "${args[@]}"
+
     - name: atmos affected stacks
       id: affected
       if: ${{ inputs.atmos-pro-upload == 'false' }}
@@ -282,11 +307,13 @@ runs:
           echo "::warning::Affected stacks payload too large for GITHUB_OUTPUT (${file_size} bytes). Use affected-stacks.json file instead."
           echo "affected=[]" >> $GITHUB_OUTPUT
         fi
+
     - name: No changes summary
       if: ${{ inputs.atmos-pro-upload == 'false' && steps.affected.outputs.has-affected-stacks != 'true' }}
       shell: bash
       run: |-
         cat "${GITHUB_ACTION_PATH}/assets/summary.md" >> $GITHUB_STEP_SUMMARY
+
     - uses: chainguard-actions/cloudposse-github-action-matrix-extended@e25a707dddd1584f2d4b5627111d17ee621b369a # v0
       id: matrix
       if: ${{ inputs.atmos-pro-upload == 'false' }}
